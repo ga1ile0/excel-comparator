@@ -2,6 +2,7 @@ package com.example.excelcompare;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.poi.ss.usermodel.Workbook;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 
@@ -22,6 +24,7 @@ import java.io.IOException;
 public class ExcelCompareController {
 
     private final ExcelCompareService excelCompareService;
+    private final WorkbookDiffReportBuilder diffReportBuilder;
 
     /**
      * POST /api/excel/compare
@@ -37,7 +40,10 @@ public class ExcelCompareController {
 
         WorkbookComparisonResult result;
 
-        try (var is1 = file1.getInputStream();
+        // Buffer file1 so we can re-use the bytes for report building after comparison
+        // has consumed the input streams.
+        byte[] bytes1 = file1.getBytes();
+        try (var is1 = new ByteArrayInputStream(bytes1);
              var is2 = file2.getInputStream()) {
             result = excelCompareService.compare(is1, is2, WorkbookComparator.EXCLUDE_NONE);
         }
@@ -45,10 +51,8 @@ public class ExcelCompareController {
         excelCompareService.logSummary(result);
 
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        try {
-            result.getResultWorkbook().write(bos);
-        } finally {
-            result.getResultWorkbook().close();
+        try (Workbook wb = diffReportBuilder.build(bytes1, result)) {
+            wb.write(bos);
         }
 
         HttpHeaders headers = new HttpHeaders();

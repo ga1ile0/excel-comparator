@@ -3,12 +3,10 @@ package com.example.excelcompare;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.poi.ss.usermodel.*;
-import org.apache.poi.ss.util.CellReference;
 import org.apache.poi.xssf.usermodel.*;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -23,23 +21,19 @@ import java.util.function.Predicate;
  * Compares two Excel workbooks (.xlsx) sheet-by-sheet, cell-by-cell,
  * covering both cell values and all formatting attributes.
  *
+ * <p>Returns a {@link WorkbookComparisonResult} containing the diff data only.
+ * To produce an annotated result workbook, pass the result to
+ * {@link WorkbookDiffReportBuilder}.
+ *
  * <p>Every {@code compare} overload requires an {@code exclusionFilter} predicate.
  * Pass {@link #EXCLUDE_NONE} when no cells should be skipped.
- *
- * <p>Usage:
- * <pre>{@code
- * WorkbookComparisonResult result = workbookComparator.compare(path1, path2, EXCLUDE_NONE);
- * result.saveToFile(Paths.get("diff.xlsx"));
- * }</pre>
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class WorkbookComparator {
 
-    private static final byte[] DIFF_COLOR_RGB = new byte[]{(byte) 0xFF, 0x00, 0x00};
-
-    /** Predicate that excludes no cells — used as the default when no filter is supplied. */
+    /** Predicate that excludes no cells — pass this when all cells should be compared. */
     static final Predicate<CellContext> EXCLUDE_NONE = ctx -> false;
 
     // Public entry points
@@ -110,13 +104,10 @@ public class WorkbookComparator {
             structuralDiffs.add(String.format("Sheet count differs: %d vs %d", sheets1, sheets2));
         }
 
-        XSSFWorkbook resultWb = cloneWorkbook((XSSFWorkbook) wb1);
-
         int sheetsToCompare = Math.min(sheets1, sheets2);
         for (int si = 0; si < sheetsToCompare; si++) {
-            Sheet sheet1      = wb1.getSheetAt(si);
-            Sheet sheet2      = wb2.getSheetAt(si);
-            Sheet resultSheet = resultWb.getSheetAt(si);
+            Sheet sheet1 = wb1.getSheetAt(si);
+            Sheet sheet2 = wb2.getSheetAt(si);
 
             if (!sheet1.getSheetName().equals(sheet2.getSheetName())) {
                 structuralDiffs.add(String.format(
@@ -124,8 +115,7 @@ public class WorkbookComparator {
                         si, sheet1.getSheetName(), sheet2.getSheetName()));
             }
 
-            compareSheet(wb1, wb2, sheet1, sheet2, resultSheet, si, cellDiffs, structuralDiffs,
-                    exclusionFilter);
+            compareSheet(wb1, wb2, sheet1, sheet2, si, cellDiffs, structuralDiffs, exclusionFilter);
         }
 
         for (int si = sheetsToCompare; si < sheets1; si++) {
@@ -137,13 +127,10 @@ public class WorkbookComparator {
 
         boolean identical = cellDiffs.isEmpty() && structuralDiffs.isEmpty();
 
-        addDiffSummarySheet(resultWb, cellDiffs, structuralDiffs);
-
         return WorkbookComparisonResult.builder()
                 .identical(identical)
                 .cellDifferences(List.copyOf(cellDiffs))
                 .structuralDifferences(List.copyOf(structuralDiffs))
-                .resultWorkbook(resultWb)
                 .build();
     }
 
@@ -151,7 +138,7 @@ public class WorkbookComparator {
 
     private void compareSheet(
             Workbook wb1, Workbook wb2,
-            Sheet sheet1, Sheet sheet2, Sheet resultSheet,
+            Sheet sheet1, Sheet sheet2,
             int sheetIndex,
             List<CellDifference> cellDiffs,
             List<String> structuralDiffs,
@@ -160,9 +147,8 @@ public class WorkbookComparator {
         int lastRow = Math.max(lastRowNum(sheet1), lastRowNum(sheet2));
 
         for (int ri = 0; ri <= lastRow; ri++) {
-            Row row1   = sheet1.getRow(ri);
-            Row row2   = sheet2.getRow(ri);
-            Row rowRes = getOrCreateRow(resultSheet, ri);
+            Row row1 = sheet1.getRow(ri);
+            Row row2 = sheet2.getRow(ri);
 
             int lastCol = Math.max(lastColNum(row1), lastColNum(row2));
             for (int ci = 0; ci <= lastCol; ci++) {
@@ -181,7 +167,6 @@ public class WorkbookComparator {
 
                 if (diff.hasDifferences()) {
                     cellDiffs.add(diff);
-                    annotateCell(rowRes, ci, (XSSFWorkbook) resultSheet.getWorkbook(), diff);
                 }
             }
         }
@@ -319,103 +304,6 @@ public class WorkbookComparator {
         CellFormatComparator.diffAttr(diffs, "align.shrinkToFit", s1.getShrinkToFit(),       s2.getShrinkToFit());
     }
 
-    // Result workbook: annotate differing cells with a thick red border and a comment
-
-    private void annotateCell(Row row, int colIndex, XSSFWorkbook wb, CellDifference diff) {
-        Cell cell = row.getCell(colIndex);
-        if (cell == null) cell = row.createCell(colIndex);
-
-        // Thick red border on all four sides — preserves the original background so
-        // background-colour differences remain visible.
-        XSSFCellStyle newStyle = wb.createCellStyle();
-        CellStyle existing = cell.getCellStyle();
-        if (existing != null) newStyle.cloneStyleFrom(existing);
-
-        XSSFColor red = new XSSFColor(DIFF_COLOR_RGB, null);
-        newStyle.setBorderTop(BorderStyle.THICK);
-        newStyle.setBorderBottom(BorderStyle.THICK);
-        newStyle.setBorderLeft(BorderStyle.THICK);
-        newStyle.setBorderRight(BorderStyle.THICK);
-        newStyle.setTopBorderColor(red);
-        newStyle.setBottomBorderColor(red);
-        newStyle.setLeftBorderColor(red);
-        newStyle.setRightBorderColor(red);
-        cell.setCellStyle(newStyle);
-
-        // Cell comment (tooltip) listing every individual difference
-        XSSFDrawing drawing = (XSSFDrawing) row.getSheet().createDrawingPatriarch();
-        XSSFCreationHelper helper = (XSSFCreationHelper) wb.getCreationHelper();
-        ClientAnchor anchor = helper.createClientAnchor();
-        int r = row.getRowNum();
-        anchor.setCol1(colIndex + 1);
-        anchor.setRow1(r);
-        anchor.setCol2(colIndex + 4);
-        anchor.setRow2(r + Math.max(2, diff.getDifferences().size() + 1));
-        XSSFComment comment = drawing.createCellComment(anchor);
-        comment.setString(helper.createRichTextString(String.join("\n", diff.getDifferences())));
-        cell.setCellComment(comment);
-    }
-
-    // Diff Summary sheet
-
-    private void addDiffSummarySheet(XSSFWorkbook wb, List<CellDifference> cellDiffs,
-            List<String> structuralDiffs) {
-        XSSFSheet summary = wb.createSheet("Diff Summary");
-        wb.setSheetOrder("Diff Summary", 0);
-
-        XSSFCellStyle headerStyle = wb.createCellStyle();
-        XSSFFont bold = (XSSFFont) wb.createFont();
-        bold.setBold(true);
-        headerStyle.setFont(bold);
-        headerStyle.setFillForegroundColor(
-                new XSSFColor(new byte[]{(byte) 0xDD, (byte) 0xEA, (byte) 0xFF}, null));
-        headerStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
-
-        Row header = summary.createRow(0);
-        String[] cols = {"Sheet", "Cell", "Difference"};
-        for (int i = 0; i < cols.length; i++) {
-            Cell c = header.createCell(i);
-            c.setCellValue(cols[i]);
-            c.setCellStyle(headerStyle);
-        }
-
-        int rowIdx = 1;
-
-        for (String s : structuralDiffs) {
-            Row row = summary.createRow(rowIdx++);
-            row.createCell(0).setCellValue("(structural)");
-            row.createCell(1).setCellValue("-");
-            row.createCell(2).setCellValue(s);
-        }
-
-        for (CellDifference diff : cellDiffs) {
-            String cellRef = new CellReference(diff.getRowIndex(), diff.getColIndex())
-                    .formatAsString();
-            for (String d : diff.getDifferences()) {
-                Row row = summary.createRow(rowIdx++);
-                row.createCell(0).setCellValue(diff.getSheetName());
-                row.createCell(1).setCellValue(cellRef);
-                row.createCell(2).setCellValue(d);
-            }
-        }
-
-        for (int i = 0; i < cols.length; i++) {
-            summary.autoSizeColumn(i);
-        }
-    }
-
-    // Workbook cloning
-
-    private XSSFWorkbook cloneWorkbook(XSSFWorkbook source) {
-        try {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            source.write(bos);
-            return new XSSFWorkbook(new ByteArrayInputStream(bos.toByteArray()));
-        } catch (IOException e) {
-            throw new IllegalStateException("Failed to clone workbook", e);
-        }
-    }
-
     // Value / formula extraction
 
     private String extractValue(Cell cell) {
@@ -454,10 +342,5 @@ public class WorkbookComparator {
     private Cell getCell(Row row, int col) {
         if (row == null) return null;
         return row.getCell(col, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
-    }
-
-    private Row getOrCreateRow(Sheet sheet, int rowIndex) {
-        Row row = sheet.getRow(rowIndex);
-        return row != null ? row : sheet.createRow(rowIndex);
     }
 }
