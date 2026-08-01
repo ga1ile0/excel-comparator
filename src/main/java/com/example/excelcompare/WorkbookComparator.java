@@ -3,6 +3,7 @@ package com.example.excelcompare;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.ss.util.CellReference;
 import org.apache.poi.xssf.usermodel.*;
 import org.springframework.stereotype.Component;
 
@@ -136,6 +137,8 @@ public class WorkbookComparator {
 
         boolean identical = cellDiffs.isEmpty() && structuralDiffs.isEmpty();
 
+        addDiffSummarySheet(resultWb, cellDiffs, structuralDiffs);
+
         return WorkbookComparisonResult.builder()
                 .identical(identical)
                 .cellDifferences(List.copyOf(cellDiffs))
@@ -178,7 +181,7 @@ public class WorkbookComparator {
 
                 if (diff.hasDifferences()) {
                     cellDiffs.add(diff);
-                    highlightCell(rowRes, ci, (XSSFWorkbook) resultSheet.getWorkbook());
+                    annotateCell(rowRes, ci, (XSSFWorkbook) resultSheet.getWorkbook(), diff);
                 }
             }
         }
@@ -316,19 +319,89 @@ public class WorkbookComparator {
         CellFormatComparator.diffAttr(diffs, "align.shrinkToFit", s1.getShrinkToFit(),       s2.getShrinkToFit());
     }
 
-    // Result workbook: highlight differing cells in red
+    // Result workbook: annotate differing cells with a thick red border and a comment
 
-    private void highlightCell(Row row, int colIndex, XSSFWorkbook wb) {
+    private void annotateCell(Row row, int colIndex, XSSFWorkbook wb, CellDifference diff) {
         Cell cell = row.getCell(colIndex);
         if (cell == null) cell = row.createCell(colIndex);
 
+        // Thick red border on all four sides — preserves the original background so
+        // background-colour differences remain visible.
         XSSFCellStyle newStyle = wb.createCellStyle();
         CellStyle existing = cell.getCellStyle();
         if (existing != null) newStyle.cloneStyleFrom(existing);
 
-        newStyle.setFillForegroundColor(new XSSFColor(DIFF_COLOR_RGB, null));
-        newStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+        XSSFColor red = new XSSFColor(DIFF_COLOR_RGB, null);
+        newStyle.setBorderTop(BorderStyle.THICK);
+        newStyle.setBorderBottom(BorderStyle.THICK);
+        newStyle.setBorderLeft(BorderStyle.THICK);
+        newStyle.setBorderRight(BorderStyle.THICK);
+        newStyle.setTopBorderColor(red);
+        newStyle.setBottomBorderColor(red);
+        newStyle.setLeftBorderColor(red);
+        newStyle.setRightBorderColor(red);
         cell.setCellStyle(newStyle);
+
+        // Cell comment (tooltip) listing every individual difference
+        XSSFDrawing drawing = (XSSFDrawing) row.getSheet().createDrawingPatriarch();
+        XSSFCreationHelper helper = (XSSFCreationHelper) wb.getCreationHelper();
+        ClientAnchor anchor = helper.createClientAnchor();
+        int r = row.getRowNum();
+        anchor.setCol1(colIndex + 1);
+        anchor.setRow1(r);
+        anchor.setCol2(colIndex + 4);
+        anchor.setRow2(r + Math.max(2, diff.getDifferences().size() + 1));
+        XSSFComment comment = drawing.createCellComment(anchor);
+        comment.setString(helper.createRichTextString(String.join("\n", diff.getDifferences())));
+        cell.setCellComment(comment);
+    }
+
+    // Diff Summary sheet
+
+    private void addDiffSummarySheet(XSSFWorkbook wb, List<CellDifference> cellDiffs,
+            List<String> structuralDiffs) {
+        XSSFSheet summary = wb.createSheet("Diff Summary");
+        wb.setSheetOrder("Diff Summary", 0);
+
+        XSSFCellStyle headerStyle = wb.createCellStyle();
+        XSSFFont bold = (XSSFFont) wb.createFont();
+        bold.setBold(true);
+        headerStyle.setFont(bold);
+        headerStyle.setFillForegroundColor(
+                new XSSFColor(new byte[]{(byte) 0xDD, (byte) 0xEA, (byte) 0xFF}, null));
+        headerStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+
+        Row header = summary.createRow(0);
+        String[] cols = {"Sheet", "Cell", "Difference"};
+        for (int i = 0; i < cols.length; i++) {
+            Cell c = header.createCell(i);
+            c.setCellValue(cols[i]);
+            c.setCellStyle(headerStyle);
+        }
+
+        int rowIdx = 1;
+
+        for (String s : structuralDiffs) {
+            Row row = summary.createRow(rowIdx++);
+            row.createCell(0).setCellValue("(structural)");
+            row.createCell(1).setCellValue("-");
+            row.createCell(2).setCellValue(s);
+        }
+
+        for (CellDifference diff : cellDiffs) {
+            String cellRef = new CellReference(diff.getRowIndex(), diff.getColIndex())
+                    .formatAsString();
+            for (String d : diff.getDifferences()) {
+                Row row = summary.createRow(rowIdx++);
+                row.createCell(0).setCellValue(diff.getSheetName());
+                row.createCell(1).setCellValue(cellRef);
+                row.createCell(2).setCellValue(d);
+            }
+        }
+
+        for (int i = 0; i < cols.length; i++) {
+            summary.autoSizeColumn(i);
+        }
     }
 
     // Workbook cloning
