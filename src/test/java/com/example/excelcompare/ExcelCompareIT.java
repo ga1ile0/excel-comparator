@@ -2,11 +2,13 @@ package com.example.excelcompare;
 
 import io.qameta.allure.Attachment;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.poi.ss.usermodel.Workbook;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.testng.annotations.Test;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
@@ -20,8 +22,13 @@ public class ExcelCompareIT {
     @Autowired
     private WorkbookComparator workbookComparator;
 
+    @Autowired
+    private WorkbookDiffReportBuilder diffReportBuilder;
+
     @Test
     public void responseWorkbookMatchesExpected() throws IOException {
+        // Buffer response bytes so they can be passed to the report builder after
+        // the comparison streams have been consumed.
         byte[] responseBytes = given()
                 .when()
                 .get("/api/your-endpoint")
@@ -41,8 +48,11 @@ public class ExcelCompareIT {
                     WorkbookComparator.EXCLUDE_NONE);
 
             if (!result.isIdentical()) {
-                attachDiffWorkbook(result.toBytes());
-                result.getResultWorkbook().close();
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                try (Workbook diffWb = diffReportBuilder.build(responseBytes, result)) {
+                    diffWb.write(bos);
+                }
+                attachDiffWorkbook(bos.toByteArray());
             }
 
             assertThat(result.isIdentical())

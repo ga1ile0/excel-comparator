@@ -2,10 +2,13 @@ package com.example.excelcompare;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.poi.ss.usermodel.Workbook;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.function.Predicate;
 
@@ -19,6 +22,7 @@ import java.util.function.Predicate;
 public class ExcelCompareService {
 
     private final WorkbookComparator workbookComparator;
+    private final WorkbookDiffReportBuilder diffReportBuilder;
 
     /**
      * Compare two .xlsx files on disk, skipping any cell pair for which {@code exclusionFilter}
@@ -34,7 +38,11 @@ public class ExcelCompareService {
             Predicate<CellContext> exclusionFilter) throws IOException {
 
         WorkbookComparisonResult result = workbookComparator.compare(file1, file2, exclusionFilter);
-        result.saveToFile(resultPath);
+
+        try (Workbook wb = diffReportBuilder.build(file1, result);
+             OutputStream os = Files.newOutputStream(resultPath)) {
+            wb.write(os);
+        }
 
         log.info("Comparison complete. Identical: {}. Cell differences: {}. Written to: {}",
                 result.isIdentical(),

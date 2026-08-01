@@ -7,7 +7,6 @@ import org.apache.poi.xssf.usermodel.*;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -23,23 +22,19 @@ import java.util.function.Predicate;
  * Compares two Excel workbooks (.xlsx) sheet-by-sheet, cell-by-cell,
  * covering both cell values and all formatting attributes.
  *
+ * <p>Returns a {@link WorkbookComparisonResult} containing the diff data only.
+ * To produce an annotated result workbook, pass the result to
+ * {@link WorkbookDiffReportBuilder}.
+ *
  * <p>Every {@code compare} overload requires an {@code exclusionFilter} predicate.
  * Pass {@link #EXCLUDE_NONE} when no cells should be skipped.
- *
- * <p>Usage:
- * <pre>{@code
- * WorkbookComparisonResult result = workbookComparator.compare(path1, path2, EXCLUDE_NONE);
- * result.saveToFile(Paths.get("diff.xlsx"));
- * }</pre>
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class WorkbookComparator {
 
-    private static final byte[] DIFF_COLOR_RGB = new byte[]{(byte) 0xFF, 0x00, 0x00};
-
-    /** Predicate that excludes no cells — used as the default when no filter is supplied. */
+    /** Predicate that excludes no cells — pass this when all cells should be compared. */
     static final Predicate<CellContext> EXCLUDE_NONE = ctx -> false;
 
     // Public entry points
@@ -110,13 +105,10 @@ public class WorkbookComparator {
             structuralDiffs.add(String.format("Sheet count differs: %d vs %d", sheets1, sheets2));
         }
 
-        XSSFWorkbook resultWb = cloneWorkbook((XSSFWorkbook) wb1);
-
         int sheetsToCompare = Math.min(sheets1, sheets2);
         for (int si = 0; si < sheetsToCompare; si++) {
-            Sheet sheet1      = wb1.getSheetAt(si);
-            Sheet sheet2      = wb2.getSheetAt(si);
-            Sheet resultSheet = resultWb.getSheetAt(si);
+            Sheet sheet1 = wb1.getSheetAt(si);
+            Sheet sheet2 = wb2.getSheetAt(si);
 
             if (!sheet1.getSheetName().equals(sheet2.getSheetName())) {
                 structuralDiffs.add(String.format(
@@ -124,8 +116,7 @@ public class WorkbookComparator {
                         si, sheet1.getSheetName(), sheet2.getSheetName()));
             }
 
-            compareSheet(wb1, wb2, sheet1, sheet2, resultSheet, si, cellDiffs, structuralDiffs,
-                    exclusionFilter);
+            compareSheet(wb1, wb2, sheet1, sheet2, si, cellDiffs, structuralDiffs, exclusionFilter);
         }
 
         for (int si = sheetsToCompare; si < sheets1; si++) {
@@ -141,7 +132,6 @@ public class WorkbookComparator {
                 .identical(identical)
                 .cellDifferences(List.copyOf(cellDiffs))
                 .structuralDifferences(List.copyOf(structuralDiffs))
-                .resultWorkbook(resultWb)
                 .build();
     }
 
@@ -149,7 +139,7 @@ public class WorkbookComparator {
 
     private void compareSheet(
             Workbook wb1, Workbook wb2,
-            Sheet sheet1, Sheet sheet2, Sheet resultSheet,
+            Sheet sheet1, Sheet sheet2,
             int sheetIndex,
             List<CellDifference> cellDiffs,
             List<String> structuralDiffs,
@@ -158,9 +148,8 @@ public class WorkbookComparator {
         int lastRow = Math.max(lastRowNum(sheet1), lastRowNum(sheet2));
 
         for (int ri = 0; ri <= lastRow; ri++) {
-            Row row1   = sheet1.getRow(ri);
-            Row row2   = sheet2.getRow(ri);
-            Row rowRes = getOrCreateRow(resultSheet, ri);
+            Row row1 = sheet1.getRow(ri);
+            Row row2 = sheet2.getRow(ri);
 
             int lastCol = Math.max(lastColNum(row1), lastColNum(row2));
             for (int ci = 0; ci <= lastCol; ci++) {
@@ -179,7 +168,6 @@ public class WorkbookComparator {
 
                 if (diff.hasDifferences()) {
                     cellDiffs.add(diff);
-                    highlightCell(rowRes, ci, (XSSFWorkbook) resultSheet.getWorkbook());
                 }
             }
         }
@@ -357,33 +345,6 @@ public class WorkbookComparator {
         CellFormatComparator.diffAttr(diffs, "align.shrinkToFit", s1.getShrinkToFit(),       s2.getShrinkToFit());
     }
 
-    // Result workbook: highlight differing cells in red
-
-    private void highlightCell(Row row, int colIndex, XSSFWorkbook wb) {
-        Cell cell = row.getCell(colIndex);
-        if (cell == null) cell = row.createCell(colIndex);
-
-        XSSFCellStyle newStyle = wb.createCellStyle();
-        CellStyle existing = cell.getCellStyle();
-        if (existing != null) newStyle.cloneStyleFrom(existing);
-
-        newStyle.setFillForegroundColor(new XSSFColor(DIFF_COLOR_RGB, null));
-        newStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
-        cell.setCellStyle(newStyle);
-    }
-
-    // Workbook cloning
-
-    private XSSFWorkbook cloneWorkbook(XSSFWorkbook source) {
-        try {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            source.write(bos);
-            return new XSSFWorkbook(new ByteArrayInputStream(bos.toByteArray()));
-        } catch (IOException e) {
-            throw new IllegalStateException("Failed to clone workbook", e);
-        }
-    }
-
     // Value / formula extraction
 
     private String extractValue(Cell cell) {
@@ -422,10 +383,5 @@ public class WorkbookComparator {
     private Cell getCell(Row row, int col) {
         if (row == null) return null;
         return row.getCell(col, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
-    }
-
-    private Row getOrCreateRow(Sheet sheet, int rowIndex) {
-        Row row = sheet.getRow(rowIndex);
-        return row != null ? row : sheet.createRow(rowIndex);
     }
 }
