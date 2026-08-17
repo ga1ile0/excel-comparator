@@ -2,13 +2,11 @@ package com.example.excelcompare;
 
 import io.qameta.allure.Attachment;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.poi.ss.usermodel.Workbook;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.testng.annotations.Test;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
@@ -22,13 +20,8 @@ public class ExcelCompareIT {
     @Autowired
     private WorkbookComparator workbookComparator;
 
-    @Autowired
-    private WorkbookDiffReportBuilder diffReportBuilder;
-
     @Test
     public void responseWorkbookMatchesExpected() throws IOException {
-        // Buffer response bytes so they can be passed to the report builder after
-        // the comparison streams have been consumed.
         byte[] responseBytes = given()
                 .when()
                 .get("/api/your-endpoint")
@@ -38,21 +31,16 @@ public class ExcelCompareIT {
                 .asByteArray();
 
         try (InputStream actual   = new ByteArrayInputStream(responseBytes);
-             InputStream expected = getClass().getResourceAsStream("/expected/your-file.xlsx")) {
+             InputStream expected = getClass().getResourceAsStream("/expected/your-file.xlsx");
+             WorkbookComparisonResult result = workbookComparator.compare(actual, expected,
+                     WorkbookComparator.EXCLUDE_NONE)) {
 
             assertThat(expected)
                     .as("Expected file not found on classpath")
                     .isNotNull();
 
-            WorkbookComparisonResult result = workbookComparator.compare(actual, expected,
-                    WorkbookComparator.EXCLUDE_NONE);
-
             if (!result.isIdentical()) {
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                try (Workbook diffWb = diffReportBuilder.build(responseBytes, result)) {
-                    diffWb.write(bos);
-                }
-                attachDiffWorkbook(bos.toByteArray());
+                attachDiffWorkbook(result.toByteArray());
             }
 
             assertThat(result.isIdentical())

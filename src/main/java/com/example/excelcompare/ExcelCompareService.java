@@ -2,13 +2,10 @@ package com.example.excelcompare;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.poi.ss.usermodel.Workbook;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.function.Predicate;
 
@@ -22,7 +19,6 @@ import java.util.function.Predicate;
 public class ExcelCompareService {
 
     private final WorkbookComparator workbookComparator;
-    private final WorkbookDiffReportBuilder diffReportBuilder;
 
     /**
      * Compare two .xlsx files on disk, skipping any cell pair for which {@code exclusionFilter}
@@ -31,30 +27,27 @@ public class ExcelCompareService {
      *
      * @param exclusionFilter predicate receiving a {@link CellContext}; return {@code true} to
      *                        skip the cell pair
-     * @return the comparison result
+     * @return the comparison result (report workbook already written and closed)
      */
     public WorkbookComparisonResult compareAndWrite(
             Path file1, Path file2, Path resultPath,
             Predicate<CellContext> exclusionFilter) throws IOException {
 
-        WorkbookComparisonResult result = workbookComparator.compare(file1, file2, exclusionFilter);
+        try (WorkbookComparisonResult result = workbookComparator.compare(file1, file2, exclusionFilter)) {
+            result.saveToFile(resultPath);
 
-        try (Workbook wb = diffReportBuilder.build(file1, result);
-             OutputStream os = Files.newOutputStream(resultPath)) {
-            wb.write(os);
+            log.info("Comparison complete. Identical: {}. Cell differences: {}. Written to: {}",
+                    result.isIdentical(),
+                    result.getCellDifferences().size(),
+                    resultPath.toAbsolutePath());
+
+            return result;
         }
-
-        log.info("Comparison complete. Identical: {}. Cell differences: {}. Written to: {}",
-                result.isIdentical(),
-                result.getCellDifferences().size(),
-                resultPath.toAbsolutePath());
-
-        return result;
     }
 
     /**
      * Compare two .xlsx files and return the result. The caller is responsible for closing the
-     * result workbook.
+     * result (and its embedded diff workbook).
      * Pass {@link WorkbookComparator#EXCLUDE_NONE} to compare all cells.
      *
      * @param exclusionFilter predicate receiving a {@link CellContext}; return {@code true} to
@@ -67,7 +60,7 @@ public class ExcelCompareService {
 
     /**
      * Compare a workbook on disk ({@code file1}) with one supplied as raw bytes ({@code file2Bytes},
-     * e.g. downloaded from an endpoint). The caller is responsible for closing the result workbook.
+     * e.g. downloaded from an endpoint). The caller is responsible for closing the result.
      * Pass {@link WorkbookComparator#EXCLUDE_NONE} to compare all cells.
      *
      * @param exclusionFilter predicate receiving a {@link CellContext}; return {@code true} to
@@ -79,8 +72,8 @@ public class ExcelCompareService {
     }
 
     /**
-     * Compare two workbooks from streams. The caller is responsible for closing the result
-     * workbook. Pass {@link WorkbookComparator#EXCLUDE_NONE} to compare all cells.
+     * Compare two workbooks from streams. The caller is responsible for closing the result.
+     * Pass {@link WorkbookComparator#EXCLUDE_NONE} to compare all cells.
      *
      * @param exclusionFilter predicate receiving a {@link CellContext}; return {@code true} to
      *                        skip the cell pair

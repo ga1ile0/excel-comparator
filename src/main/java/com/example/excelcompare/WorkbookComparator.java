@@ -22,9 +22,8 @@ import java.util.function.Predicate;
  * Compares two Excel workbooks (.xlsx) sheet-by-sheet, cell-by-cell,
  * covering both cell values and all formatting attributes.
  *
- * <p>Returns a {@link WorkbookComparisonResult} containing the diff data only.
- * To produce an annotated result workbook, pass the result to
- * {@link WorkbookDiffReportBuilder}.
+ * <p>Returns a {@link WorkbookComparisonResult} that carries the diff data and an
+ * annotated diff workbook built from the first (base) workbook.
  *
  * <p>Every {@code compare} overload requires an {@code exclusionFilter} predicate.
  * Pass {@link #EXCLUDE_NONE} when no cells should be skipped.
@@ -48,11 +47,12 @@ public class WorkbookComparator {
      */
     public WorkbookComparisonResult compare(Path file1, Path file2,
             Predicate<CellContext> exclusionFilter) throws IOException {
-        try (InputStream is1 = Files.newInputStream(file1);
+        byte[] base1 = Files.readAllBytes(file1);
+        try (InputStream is1 = new ByteArrayInputStream(base1);
              InputStream is2 = Files.newInputStream(file2);
              Workbook wb1 = WorkbookFactory.create(is1);
              Workbook wb2 = WorkbookFactory.create(is2)) {
-            return compareWorkbooks(wb1, wb2, exclusionFilter);
+            return compareWorkbooks(wb1, wb2, base1, exclusionFilter);
         }
     }
 
@@ -67,34 +67,37 @@ public class WorkbookComparator {
      */
     public WorkbookComparisonResult compare(Path file1, byte[] file2Bytes,
             Predicate<CellContext> exclusionFilter) throws IOException {
-        try (InputStream is1 = Files.newInputStream(file1);
+        byte[] base1 = Files.readAllBytes(file1);
+        try (InputStream is1 = new ByteArrayInputStream(base1);
              InputStream is2 = new ByteArrayInputStream(file2Bytes);
              Workbook wb1 = WorkbookFactory.create(is1);
              Workbook wb2 = WorkbookFactory.create(is2)) {
-            return compareWorkbooks(wb1, wb2, exclusionFilter);
+            return compareWorkbooks(wb1, wb2, base1, exclusionFilter);
         }
     }
 
     /**
      * Compare two workbooks from streams, skipping any cell pair for which
      * {@code exclusionFilter} returns {@code true}. Pass {@link #EXCLUDE_NONE} to compare all
-     * cells.
+     * cells. The first stream is buffered internally to build the diff workbook.
      *
      * @param exclusionFilter predicate receiving a {@link CellContext}; return {@code true} to
      *                        skip the cell pair
      */
     public WorkbookComparisonResult compare(InputStream is1, InputStream is2,
             Predicate<CellContext> exclusionFilter) throws IOException {
-        try (Workbook wb1 = WorkbookFactory.create(is1);
+        byte[] base1 = is1.readAllBytes();
+        try (InputStream buffered1 = new ByteArrayInputStream(base1);
+             Workbook wb1 = WorkbookFactory.create(buffered1);
              Workbook wb2 = WorkbookFactory.create(is2)) {
-            return compareWorkbooks(wb1, wb2, exclusionFilter);
+            return compareWorkbooks(wb1, wb2, base1, exclusionFilter);
         }
     }
 
     // Core comparison
 
     private WorkbookComparisonResult compareWorkbooks(Workbook wb1, Workbook wb2,
-            Predicate<CellContext> exclusionFilter) {
+            byte[] baseBytes, Predicate<CellContext> exclusionFilter) throws IOException {
         List<CellDifference> cellDiffs       = new ArrayList<>();
         List<String>         structuralDiffs = new ArrayList<>();
 
@@ -128,11 +131,8 @@ public class WorkbookComparator {
 
         boolean identical = cellDiffs.isEmpty() && structuralDiffs.isEmpty();
 
-        return WorkbookComparisonResult.builder()
-                .identical(identical)
-                .cellDifferences(List.copyOf(cellDiffs))
-                .structuralDifferences(List.copyOf(structuralDiffs))
-                .build();
+        return new WorkbookComparisonResult(identical, List.copyOf(cellDiffs),
+                List.copyOf(structuralDiffs), baseBytes);
     }
 
     // Sheet-level comparison
